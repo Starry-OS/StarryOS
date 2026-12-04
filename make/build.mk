@@ -9,6 +9,10 @@ else
   rust_elf := $(TARGET_DIR)/$(TARGET)/$(MODE)/$(rust_package)
 endif
 
+ifeq ($(PLAT_NAME),loongarch64-qemu-virt)
+  LA_QEMU_LOAD_OFFSET := $(shell axconfig-gen "$(PLAT_CONFIG)" -r plat.phys-virt-offset | tr -d '"_')
+endif
+
 ifneq ($(filter $(MAKECMDGOALS),doc doc_check_missing),)
   # run `make doc`
   $(if $(V), $(info RUSTFLAGS: "$(RUSTFLAGS)") $(info RUSTDOCFLAGS: "$(RUSTDOCFLAGS)"))
@@ -54,6 +58,10 @@ else ifeq ($(APP_TYPE), c)
 	$(call cargo_build,ulib/axlibc,$(AX_FEAT) $(LIB_FEAT))
 endif
 
+# `_cargo_build` materializes OUT_ELF as a side effect; declare that output so
+# callers can safely use a fresh, isolated OUT_DIR.
+$(OUT_ELF): _cargo_build
+
 $(OUT_DIR):
 	$(call run_cmd,mkdir,-p $@)
 
@@ -62,7 +70,14 @@ ifeq ($(DWARF), y)
 	$(call run_cmd,./dwarf.sh,$(OUT_ELF) $(OBJCOPY))
 endif
 
-$(OUT_BIN): _cargo_build $(OUT_ELF) _dwarf
+# QEMU loads LA ELF segments and starts execution from physical addresses; keep
+# the high-half VMAs but translate the entry point and PT_LOAD physical addresses.
+_la_elf_load: _dwarf
+ifeq ($(PLAT_NAME),loongarch64-qemu-virt)
+	@python3 ../scripts/fix-la-elf-load.py $(OUT_ELF) $(LA_QEMU_LOAD_OFFSET)
+endif
+
+$(OUT_BIN): _cargo_build $(OUT_ELF) _la_elf_load
 	$(call run_cmd,$(OBJCOPY),$(OUT_ELF) --strip-all -O binary $@)
 	@if [ ! -s $(OUT_BIN) ]; then \
 		echo 'Empty kernel image "$(notdir $(FINAL_IMG))" is built, please check your build configuration'; \
@@ -83,4 +98,4 @@ $(OUT_UIMG): $(OUT_BIN)
 		-a $(subst _,,$(shell axconfig-gen "$(OUT_CONFIG)" -r plat.kernel-base-paddr)) \
 		-d $(OUT_BIN) $@)
 
-.PHONY: _cargo_build _dwarf
+.PHONY: _cargo_build _dwarf _la_elf_load
